@@ -99,7 +99,7 @@ def _scope(root, top, directory, real):
     return (not _in_git(directory) and not _in_git(real)
             and not _within(research, real)
             and ((_inside(directory, top) and directory != top) or not _inside(directory, research))
-            and capture._link_on_path(top, directory) is None
+            and capture.link_on_path(top, directory) is None
             and ((_within(real, own) and _path_key(real) != _path_key(own)) or not _within(real, research)))
 
 

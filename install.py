@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 FORMAT = 1
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 MIN_PYTHON = (3, 9)
 MIN_GIT = (2, 25)
 SOURCE = Path(__file__).resolve().parent

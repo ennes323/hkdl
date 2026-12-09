@@ -36,7 +36,7 @@ from . import capture, control, gitstore, lifecycle
 from .diagnostics import get_logger
 from .errors import Conflict, HkdlError, InvalidInput, NotFound
 from .io import format_bytes, notice
-from .layout import RUN, Root, RunRef, now, read_json, write_atomic, write_once
+from .layout import RUN, Place, Root, RunRef, now, read_json, write_atomic, write_once
 from .locks import Lock
 from .records import deletion_path
 
@@ -467,6 +467,62 @@ def _argument_notice(root: Root, earlier: RunRef, previous: dict, code: dict, cw
     return None
 
 
+def _pre_command_warnings(
+    root: Root, ref: RunRef, code: dict, tree_paths: set[str], top: Path,
+    scan_dirs: Sequence[Path], launcher: Optional[str], references: Dict[str, RunRef],
+    place: Place, inputs: Sequence[dict], print_id: str, identity_argv: Sequence[str],
+    ignored: Sequence[str], run_warnings: List[str], errors: List[str],
+) -> None:
+    """Append diagnostics to the Run lists so a later failure preserves earlier findings."""
+    if launcher is not None:
+        run_warnings.append(f"warning: python environment was not recorded behind launcher {launcher}; "
+                            "invoke the training environment's python binary directly after --")
+    try:
+        configs = [path for path in tree_paths if Path(path).name == "pyvenv.cfg"]
+        if configs:
+            venvs = {f"under {path.split('/', 1)[0]}" if "/" in path else "at the Variant root"
+                     for path in _unignored(top, configs)}
+            for location in sorted(venvs):
+                run_warnings.append(f"warning: snapshot contains untracked virtualenv files {location}; add them to .gitignore")
+    except Exception as error:
+        errors.append(f"snapshot virtualenv check: {error}")
+    previous = None
+    try:
+        earlier = next(_earlier_runs(root, ref), None)
+        if earlier is not None:
+            previous = read_json(root.run_dir(earlier) / "start.json")
+    except Exception as error:
+        errors.append(f"preceding Run check: {error}")
+    if previous is not None:
+        try:
+            prev_stored = previous.get("code", {}).get("stored", 0)
+            if prev_stored > 0 and code["stored"] >= max(200, 2 * prev_stored):
+                run_warnings.append(f"warning: snapshot file count rose from {prev_stored} to {code['stored']}; "
+                                    "add generated files to .gitignore")
+        except Exception as error:
+            errors.append(f"snapshot file count check: {error}")
+        try:
+            hint = _argument_notice(root, earlier, previous, code, place.relative, inputs, print_id, identity_argv, ignored)
+            if hint:
+                run_warnings.append(hint)
+        except Exception as error:
+            errors.append(f"fingerprint arguments check: {error}")
+    for source in dict.fromkeys(references.values()):
+        try:
+            src_tree = read_json(root.run_dir(source) / "start.json")["code"]["tree"]
+            if src_tree != code["tree"]:
+                run_warnings.append(f"note: code tree differs from referenced {root.display(source)} ({src_tree[:7]} -> {code['tree'][:7]})")
+        except Exception as error:
+            errors.append(f"referenced code tree check {source.full}: {error}")
+    # Each Run publishes start.json before it looks for peers, so of two Runs
+    # that start together the later check sees the earlier one. The check
+    # only warns; its failure is a recording problem.
+    try:
+        _concurrent_warnings(root, ref, top, scan_dirs, run_warnings, errors)
+    except Exception as error:
+        errors.append(f"simultaneous Run check: {error}")
+
+
 # Flow: install recording-only handlers -> prepare (clean up on failure/signal)
 #       -> open FIFO and check detached parent -> publish start.json
 #       -> check pre-CMD guardrails -> execute and reap CMD -> finish and check outputs
@@ -608,53 +664,10 @@ def _run(root: Root, command: Sequence[str], kind: str, note: Optional[str], hel
         skipped = code["skipped"]
         detail = f", skipped {skipped['count']} ({format_bytes(skipped['bytes'])})" if skipped["count"] else ""
         notice(f"code saved: {code['stored']} files{detail}")
-        if launcher is not None:
-            run_warnings.append(f"warning: python environment was not recorded behind launcher {launcher}; "
-                                "invoke the training environment's python binary directly after --")
-        try:
-            configs = [path for path in tree_paths if Path(path).name == "pyvenv.cfg"]
-            if configs:
-                venvs = {f"under {path.split('/', 1)[0]}" if "/" in path else "at the Variant root"
-                         for path in _unignored(top, configs)}
-                for location in sorted(venvs):
-                    run_warnings.append(f"warning: snapshot contains untracked virtualenv files {location}; add them to .gitignore")
-        except Exception as error:
-            errors.append(f"snapshot virtualenv check: {error}")
-        previous = None
-        try:
-            earlier = next(_earlier_runs(root, ref), None)
-            if earlier is not None:
-                previous = read_json(root.run_dir(earlier) / "start.json")
-        except Exception as error:
-            errors.append(f"preceding Run check: {error}")
-        if previous is not None:
-            try:
-                prev_stored = previous.get("code", {}).get("stored", 0)
-                if prev_stored > 0 and code["stored"] >= max(200, 2 * prev_stored):
-                    run_warnings.append(f"warning: snapshot file count rose from {prev_stored} to {code['stored']}; "
-                                        "add generated files to .gitignore")
-            except Exception as error:
-                errors.append(f"snapshot file count check: {error}")
-            try:
-                hint = _argument_notice(root, earlier, previous, code, place.relative, inputs, print_id, identity_argv, ignored)
-                if hint:
-                    run_warnings.append(hint)
-            except Exception as error:
-                errors.append(f"fingerprint arguments check: {error}")
-        for source in dict.fromkeys(references.values()):
-            try:
-                src_tree = read_json(root.run_dir(source) / "start.json")["code"]["tree"]
-                if src_tree != code["tree"]:
-                    run_warnings.append(f"note: code tree differs from referenced {root.display(source)} ({src_tree[:7]} -> {code['tree'][:7]})")
-            except Exception as error:
-                errors.append(f"referenced code tree check {source.full}: {error}")
-        # Each Run publishes start.json before it looks for peers, so of two Runs
-        # that start together the later check sees the earlier one. The check
-        # only warns; its failure is a recording problem.
-        try:
-            _concurrent_warnings(root, ref, top, scan_dirs, run_warnings, errors)
-        except Exception as error:
-            errors.append(f"simultaneous Run check: {error}")
+        _pre_command_warnings(
+            root, ref, code, tree_paths, top, scan_dirs, launcher, references,
+            place, inputs, print_id, identity_argv, ignored, run_warnings, errors,
+        )
         for warning in run_warnings:
             notice(warning)
             if detached is not None:
@@ -698,6 +711,15 @@ def _run(root: Root, command: Sequence[str], kind: str, note: Optional[str], hel
                 logger.warning("control FIFO cleanup failed", exc_info=True)
                 notice(f"error: cannot remove control FIFO: {error}")
 
+    _print_completion(display_name, status, started, outputs, sources, errors)
+    return 128 + stopped_by if stopped_by else exit_code
+
+
+def _print_completion(
+    display_name: str, status: str, started: float, outputs: dict,
+    sources: Sequence[dict], errors: Sequence[str],
+) -> None:
+    """Report the CMD outcome after the end record and FIFO cleanup attempts."""
     notice(f"{display_name} {status} in {_duration(time.monotonic() - started)}")
     if outputs["count"]:
         notice(f"outputs: {outputs['count']} files, {format_bytes(outputs['bytes'])}")
@@ -706,7 +728,6 @@ def _run(root: Root, command: Sequence[str], kind: str, note: Optional[str], hel
     for problem in errors:
         logger.warning("recording problem: %s", problem)
         notice(f"recording problem: {problem}")
-    return 128 + stopped_by if stopped_by else exit_code
 
 
 def _duration(seconds: float) -> str:

@@ -298,7 +298,7 @@ def scan(top: Path, errors: List[str]) -> Dict[str, Tuple[int, int]]:
     return found
 
 
-def _link_on_path(top: Path, directory: Path) -> Optional[Path]:
+def link_on_path(top: Path, directory: Path) -> Optional[Path]:
     """Return the first symlink from the Variant directory down to `directory`.
 
     Outside the Variant only `directory` itself is checked: the user named that
@@ -325,7 +325,7 @@ def scan_outputs(top: Path, directories: Sequence[Path], errors: List[str]) -> D
         # os.walk would follow a symlink supplied as its root, and a path below a
         # link in the Variant would label outside files as Variant files. Record
         # that link itself, as the ordinary scanner does for links it meets.
-        link = _link_on_path(top, directory)
+        link = link_on_path(top, directory)
         if link is not None:
             try:
                 info = link.lstat()

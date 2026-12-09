@@ -20,7 +20,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Optional, Sequence
 
-from . import diagnostics, __version__, control, declare, lifecycle, report, runner, supervisor, run_delete
+from . import diagnostics, __version__, control, declare, lifecycle, purge, report, runner, supervisor, run_delete
 from .diagnostics import get_logger
 from .errors import HkdlError, InvalidInput, Conflict, NotFound
 from .layout import Root, RunRef, validate_name
@@ -232,28 +232,14 @@ def _dispatch(root: Root, args: argparse.Namespace, command: Sequence[str]) -> i
         lifecycle.rename(root, args.target, args.destination, experiment=args.noun != "variant")
         return 0
     if args.noun in ("experiment", "exp", "variant") and args.verb == "purge":
-        import time
-        from .locks import Lock
-        started = time.time()
-        expected = 2 if args.noun == 'variant' else 1
-        if len(args.target.split('/')) != expected:
-            raise InvalidInput('use <experiment>/<variant>' if expected == 2 else 'use <experiment>')
-        # Purge bypasses writer recovery: a stop must leave pending intents intact.
-        with Lock(root.hkdl / 'lock', exclusive=True) as root_lock:
-            if lifecycle.purge_trash(root, args.target):
-                print(f'Finished purge cleanup for {args.target}')
-                return 0
-            ref = root.resolve(args.target)
-            if not args.yes and not sys.stdin.isatty():
-                raise InvalidInput('purge needs a terminal on stdin or --yes')
-            lifecycle.purge(root, ref, args.yes, started, root_fd=root_lock.fd, recursive=getattr(args, 'recursive', False))
-        return 0
+        return purge.command(root, args.noun, args.target, yes=args.yes, recursive=getattr(args, "recursive", False))
     if args.noun == "run" and args.run_verb == "delete":
         return run_delete.delete(root, args.run, args.yes)
     deleting = args.noun in ("experiment", "exp", "variant") and args.verb == "delete"
     if deleting and not args.yes and not sys.stdin.isatty():
         raise InvalidInput("delete needs a terminal on stdin or --yes")
-    # Admission stabilizes names through publication and upgrades recovery first.
+    # Delete, create, and checkout share admission through publication and recover pending writes first.
+    # Purge owns its root lock and trash cleanup.
     writing = args.noun in ("experiment", "exp", "variant", "checkout")
     with lifecycle.admission(root, lambda: _write_experiments(root, args),
                              exclusive=deleting and args.noun != "variant",
@@ -322,6 +308,8 @@ def _main(root_path: Path, arguments: List[str]) -> int:
     other = _other_root(root.path)
     if other is not None:
         _error(f"this directory belongs to the research root {other}")
+        if args.noun == "run" and not args.run_verb:
+            return runner.EXIT_BEFORE_COMMAND
         return 5
     return _dispatch(root, args, command)
 

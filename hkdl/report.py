@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from . import gitstore
-from .errors import Conflict, HkdlError, NotFound
+from .errors import Conflict, HkdlError, InvalidInput, NotFound
 from .io import format_bytes, print_json
 from .layout import Root, RunRef, resolve_run
 from .records import deletion_path, load_run, variant_runs
@@ -202,7 +202,34 @@ def checkout(root: Root, name: RunRef, directory: Optional[str]) -> None:
 def _checkout(root: Root, name: RunRef, directory: Optional[str]) -> None:
     ref = name
     run = load_run(root, ref)
-    target = Path(directory).resolve() if directory else root.path / "checkouts" / root.display(ref)
+    if directory:
+        target = Path(os.path.realpath(directory))
+        ancestors = {target, *target.parents}
+        # realpath follows symlinks but can preserve aliases on case-insensitive file systems.
+        identities = set()
+        for ancestor in ancestors:
+            try:
+                info = ancestor.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            identities.add((info.st_dev, info.st_ino))
+        protected = [root.hkdl]
+        protected.extend(root.worktree(experiment, variant)
+                         for experiment in root.experiments()
+                         for variant in root.variants(experiment)
+                         if not root.require_variant(experiment, variant).get("deleted_at"))
+        for scope in protected:
+            message = f"checkout destination {target} is inside {scope}"
+            if Path(os.path.realpath(scope)) in ancestors:
+                raise InvalidInput(message)
+            try:
+                info = scope.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if (info.st_dev, info.st_ino) in identities:
+                raise InvalidInput(message)
+    else:
+        target = root.path / "checkouts" / root.display(ref)
     if target.exists():
         raise Conflict(f"already exists: {target}")
     try:

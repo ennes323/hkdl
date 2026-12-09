@@ -15,6 +15,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -513,7 +514,6 @@ def purge_roots(code_git: Path, own_refs: set, snapshots: set, history: set):
     reflog old sides. Private refs are roots for release safety, but bare GC cannot
     see them, so they remain a separate preflight result.
     """
-    import shlex
     roots, indexes, removable, private = [], [], [], []
     nodes, logs = [], []
     reached, closures = {}, {}

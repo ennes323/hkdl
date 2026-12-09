@@ -11,6 +11,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from .io import notice
+
 logger = logging.getLogger('hkdl')
 logger.addHandler(logging.NullHandler())
 logger.propagate = False
@@ -42,8 +44,6 @@ class _DailyLog(logging.Handler):
 
 def configure(root: Path) -> None:
     """Configure only CLI diagnostics; never print an invalid setting's value."""
-    from .io import notice
-
     setting = os.environ.get('HKDL_LOG_LEVEL', 'info').lower()
     valid = setting in ('debug', 'info', 'warning', 'error')
     logger.setLevel(getattr(logging, setting.upper()) if valid else logging.INFO)

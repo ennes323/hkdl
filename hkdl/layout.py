@@ -212,19 +212,39 @@ class Root:
         return ordered
 
     def place(self) -> Place:
-        try:
-            parts = Path(os.path.realpath(os.getcwd())).relative_to(self.path).parts
-        except ValueError:
-            return Place()
+        cwd = Path(os.path.realpath(os.getcwd()))
+        parts = cwd.relative_to(self.path).parts if cwd.is_relative_to(self.path) else ()
         if parts[:1] == ("checkouts",):
             return Place(in_checkout=True)
-        if not parts:
-            return Place()
-        try:
-            ref = self.resolve("/".join(parts[:2]))
-        except (InvalidInput, NotFound):
-            return Place()
-        return Place(ref.experiment, ref.variant, "/".join(parts[2:]) or ".")
+        place = Place()
+        variant_top = None
+        if parts:
+            try:
+                ref = self.resolve("/".join(parts[:2]))
+            except (InvalidInput, NotFound):
+                pass
+            else:
+                place = Place(ref.experiment, ref.variant, "/".join(parts[2:]) or ".")
+                if ref.variant is not None and not self.require_variant(ref.experiment, ref.variant).get("deleted_at"):
+                    variant_top = self.path.joinpath(*parts[:2])
+
+        # Read linked worktree metadata directly so Run admission stays clear of git.lock.
+        for top in (cwd, *cwd.parents):
+            if top == variant_top:
+                break
+            git_file = top / ".git"
+            try:
+                if not git_file.is_file():
+                    continue
+                pointer = os.fsdecode(git_file.read_bytes()).rstrip("\r\n")
+                if not pointer.startswith("gitdir: "):
+                    continue
+                admin = Path(os.path.realpath(top / pointer[8:]))
+                if admin.parent == self.code_git / "worktrees":
+                    return Place(in_checkout=True)
+            except (OSError, ValueError):
+                continue
+        return place
 
     def _entries(self, experiment: Optional[str]):
         if experiment is None:
